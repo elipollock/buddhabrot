@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Buddhabrot by hand</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: #c8cbd8; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #overlay { cursor: crosshair; touch-action: none; }
+  #panel {
+    position: absolute; top: 12px; left: 12px; width: 240px;
+    background: rgba(12, 13, 22, 0.82); border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 8px; padding: 10px 12px; backdrop-filter: blur(6px);
+    user-select: none;
+  }
+  #panel h1 { font-size: 13px; font-weight: 600; margin: 0; color: #e8eaf5;
+    display: flex; justify-content: space-between; align-items: center; cursor: pointer; }
+  #panel h1 span { color: #777b90; font-weight: 400; }
+  #panel.collapsed #body { display: none; }
+  #hint { color: #8b8fa6; margin: 6px 0 10px; }
+  label.row { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; margin: 7px 0; }
+  label.row input[type=range] { grid-column: 1 / 3; width: 100%; margin: 2px 0 0; accent-color: #8f9cf0; }
+  label.row output { color: #e8eaf5; font-variant-numeric: tabular-nums; }
+  label.check { display: flex; align-items: center; gap: 6px; margin: 6px 0; }
+  .line { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 7px 0; }
+  .line input[type=number] { width: 50px; font: inherit; color: #e8eaf5; background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.14); border-radius: 4px; padding: 2px 4px; }
+  .line input[type=color] { width: 44px; height: 22px; padding: 0; border: 1px solid rgba(255,255,255,0.2);
+    border-radius: 4px; background: none; cursor: pointer; }
+  #tabs { display: flex; gap: 4px; margin-top: 10px; }
+  #tabs button { flex: 1; border-radius: 6px 6px 0 0; border-bottom: 2px solid transparent;
+    background: rgba(255,255,255,0.04); color: #8b8fa6; padding: 5px 0; }
+  #tabs button.active { background: rgba(255,255,255,0.12); color: #e8eaf5; border-bottom-color: var(--c); }
+  .sw { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; background: var(--c); }
+  #layerBox { border: 1px solid rgba(255,255,255,0.12); border-top: none; border-radius: 0 0 6px 6px;
+    padding: 4px 9px 9px; margin-bottom: 10px; background: rgba(255,255,255,0.03); }
+  button { flex: 1; font: inherit; color: #e8eaf5; background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.14); border-radius: 5px; padding: 5px 0; cursor: pointer; }
+  button:hover { background: rgba(255,255,255,0.15); }
+  button.armed { background: #7a2b2b; border-color: #b04848; }
+  button.wide { width: 100%; margin-top: 6px; }
+  #stats { position: absolute; left: 12px; bottom: 10px; color: #8b8fa6;
+    font-variant-numeric: tabular-nums; pointer-events: none; text-shadow: 0 0 4px #000; }
+</style>
+</head>
+<body>
+<canvas id="main"></canvas>
+<canvas id="guide"></canvas>
+<canvas id="overlay"></canvas>
+
+<div id="panel">
+  <h1 id="panelTitle">Buddhabrot by hand <span id="chev">–</span></h1>
+  <div id="body">
+    <div id="hint">Click, or hold and drag, to sample points into the selected layer. Each one that escapes leaves its trajectory behind.</div>
+    <label class="row">Samples per second <output id="rateOut"></output>
+      <input id="rate" type="range" min="1" max="120" step="1" value="60"></label>
+    <label class="row">Brush radius <output id="brushOut"></output>
+      <input id="brush" type="range" min="1" max="20" step="1" value="10"></label>
+
+    <div id="tabs"></div>
+    <div id="layerBox">
+      <div class="line"><span>Colour</span><input id="color" type="color"></div>
+      <div class="line"><span>Iterations</span>
+        <span style="white-space: nowrap"><input id="minIter" type="number" min="0" max="20000" step="10"> to
+        <input id="maxIter" type="number" min="1" max="20000" step="10"></span></div>
+      <label class="row">Dot size <output id="dotOut"></output>
+        <input id="dot" type="range" min="0.4" max="4" step="0.1"></label>
+      <label class="row">Brightness <output id="expOut"></output>
+        <input id="exp" type="range" min="-2.5" max="0.7" step="0.05"></label>
+      <label class="check"><input id="visible" type="checkbox"> Show this layer</label>    </div>
+
+    <label class="check"><input id="guideOn" type="checkbox" checked> Show Mandelbrot outline</label>
+    <label class="check"><input id="mirror" type="checkbox" checked> Mirror plane</label>
+    <label class="check"><input id="allLayers" type="checkbox" checked> Sample into all layers at once</label>
+    <button id="clear" class="wide">Clear all layers</button>
+    <button id="save" class="wide">Save PNG</button>
+  </div>
+</div>
+<div id="stats"></div>
+
+<script>
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const main = $('main'), guide = $('guide'), overlay = $('overlay');
+  const mctx = main.getContext('2d'), gctx = guide.getContext('2d'), octx = overlay.getContext('2d');
+
+  // ---- global settings ----
+  const S = { rate: 60, brush: 10, mirror: true, all: true };
+  const FLASH_MS = 700, ITER_CAP = 20000;
+
+  // ---- view: complex plane <-> pixels ----
+  const CX = -0.45, CY = 0, SPAN_X = 3.5, SPAN_Y = 2.7;
+  let W = 0, H = 0, scale = 1;
+  // Rotated 90° clockwise: the real axis runs down the screen, the imaginary axis runs right.
+  const toPx = im => (im - CY) * scale + W / 2;
+  const toPy = re => (re - CX) * scale + H / 2;
+  const toRe = py => (py - H / 2) / scale + CX;
+  const toIm = px => (px - W / 2) / scale + CY;
+
+  // ---- layers: each has its own samples, brightness buffer and style ----
+  const hexToRgb = h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+  function makeLayer(name, color, min, max, dot, brightness) {
+    const L = { name, color, rgb: hexToRgb(color), min, max, dot, expLog: Math.log10(brightness), visible: true,
+      samples: new Float64Array(2048), n: 0,        // every sampled c (re, im), so we can re-render
+      acc: new Float32Array(0), kernel: null, KR: 0,
+      drawn: 0, points: 0, stale: false };
+    buildKernel(L);
+    return L;
+  }
+  function buildKernel(L) {
+    const sigma = L.dot;
+    L.KR = Math.max(1, Math.ceil(2.5 * sigma));
+    const n = 2 * L.KR + 1;
+    L.kernel = new Float32Array(n * n);
+    for (let dy = -L.KR; dy <= L.KR; dy++)
+      for (let dx = -L.KR; dx <= L.KR; dx++)
+        L.kernel[(dy + L.KR) * n + dx + L.KR] = Math.exp(-(dx * dx + dy * dy) / (2 * sigma * sigma));
+  }
+  const layers = [
+    makeLayer('Layer 1', '#4d7dff', 0, 100, 2.0, 0.01),
+    makeLayer('Layer 2', '#ff4d4d', 100, 1000, 1.0, 0.05),
+    makeLayer('Layer 3', '#ffd84d', 1000, 10000, 0.5, 0.05),
+  ];
+  let active = layers[0];
+
+  let image = null, pix32 = null;
+  const traj = new Float64Array(2 * ITER_CAP);
+  let dirty = true;
+  const flashes = [];                     // {pts: Float32Array | null, x, y, t0, rgb}
+
+  // Returns the number of trajectory points if c escapes within `max`, else 0. Points land in `traj`.
+  function orbit(cr, ci, max) {
+    const x = cr - 0.25, q = x * x + ci * ci;
+    if (q * (q + x) <= 0.25 * ci * ci) return 0;                  // main cardioid
+    if ((cr + 1) * (cr + 1) + ci * ci <= 0.0625) return 0;        // period-2 bulb
+    let zr = 0, zi = 0;
+    for (let n = 0; n < max; ) {
+      const t = zr * zr - zi * zi + cr;
+      zi = 2 * zr * zi + ci; zr = t;
+      traj[2 * n] = zr; traj[2 * n + 1] = zi; n++;
+      if (zr * zr + zi * zi > 4) return n;
+    }
+    return 0;
+  }
+
+  function splat(L, px, py) {
+    const KR = L.KR, acc = L.acc, kernel = L.kernel;
+    const ix = Math.round(px), iy = Math.round(py);
+    if (ix < -KR || iy < -KR || ix >= W + KR || iy >= H + KR) return;
+    const n = 2 * KR + 1;
+    for (let dy = -KR; dy <= KR; dy++) {
+      const y = iy + dy;
+      if (y < 0 || y >= H) continue;
+      const row = y * W, krow = (dy + KR) * n + KR;
+      for (let dx = -KR; dx <= KR; dx++) {
+        const x = ix + dx;
+        if (x >= 0 && x < W) acc[row + x] += kernel[krow + dx];
+      }
+    }
+  }
+
+  // Draws c's trajectory into layer L if it escapes within the layer's iteration range.
+  // Returns null if nothing was drawn; otherwise the pixel points (if wanted) or true.
+  function plot(L, cr, ci, wantPts) {
+    const n = orbit(cr, ci, L.max);
+    if (n === 0 || n < L.min) return null;
+    L.drawn++; L.points += S.mirror ? 2 * n : n;
+    const pts = wantPts ? new Float32Array(2 * n) : null;
+    for (let i = 0; i < n; i++) {
+      const px = toPx(traj[2 * i + 1]), py = toPy(traj[2 * i]);
+      splat(L, px, py);
+      if (S.mirror) splat(L, toPx(-traj[2 * i + 1]), py);
+      if (pts) { pts[2 * i] = px; pts[2 * i + 1] = py; }
+    }
+    dirty = true;
+    return pts || true;
+  }
+
+  function addSample(cr, ci) {
+    const targets = S.all ? [active, ...layers.filter(L => L !== active)] : [active];
+    const f = { pts: null, x: toPx(ci), y: toPy(cr), t0: performance.now(), rgb: '150, 160, 190' };
+    for (const L of targets) {
+      if (2 * L.n >= L.samples.length) {
+        const bigger = new Float64Array(L.samples.length * 2);
+        bigger.set(L.samples); L.samples = bigger;
+      }
+      L.samples[2 * L.n] = cr; L.samples[2 * L.n + 1] = ci; L.n++;
+      const r = plot(L, cr, ci, !f.pts);
+      if (r && !f.pts) { f.pts = r; f.rgb = L.rgb.join(', '); }
+    }
+    flashes.push(f);
+  }
+
+  function rerender(L) {
+    L.acc.fill(0); L.drawn = 0; L.points = 0;
+    for (let i = 0; i < L.n; i++) plot(L, L.samples[2 * i], L.samples[2 * i + 1], false);
+    L.stale = false; dirty = true;
+  }
+
+  // Layers are added together: each contributes its colour scaled by its own brightness.
+  function drawMain() {
+    const vis = layers.filter(L => L.visible && L.points > 0);
+    const len = W * H;
+    if (vis.length === 0) pix32.fill(0xff000000);
+    else {
+      const m = vis.length;
+      const A = vis.map(L => L.acc), E = vis.map(L => Math.pow(10, L.expLog));
+      const R = vis.map(L => L.rgb[0]), G = vis.map(L => L.rgb[1]), B = vis.map(L => L.rgb[2]);
+      for (let i = 0; i < len; i++) {
+        let r = 0, g = 0, b = 0;
+        for (let k = 0; k < m; k++) {
+          const v = A[k][i];
+          if (v === 0) continue;
+          const x = v * E[k], t = x / (1 + x);
+          r += t * R[k]; g += t * G[k]; b += t * B[k];
+        }
+        if (r > 255) r = 255; if (g > 255) g = 255; if (b > 255) b = 255;
+        pix32[i] = (255 << 24) | (b << 16) | (g << 8) | r;   // little-endian RGBA
+      }
+    }
+    mctx.putImageData(image, 0, 0);
+  }
+
+  function drawGuide() {
+    const gw = guide.width, gh = guide.height;
+    const inside = new Uint8Array(gw * gh);
+    const sx = W / gw, sy = H / gh;
+    for (let y = 0; y < gh; y++)
+      for (let x = 0; x < gw; x++)
+        inside[y * gw + x] = orbit(toRe((y + 0.5) * sy), toIm((x + 0.5) * sx), 200) === 0 ? 1 : 0;
+    const img = gctx.createImageData(gw, gh), d = new Uint32Array(img.data.buffer);
+    for (let y = 0; y < gh; y++)
+      for (let x = 0; x < gw; x++) {
+        const i = y * gw + x;
+        if (!inside[i]) continue;
+        const edge = x === 0 || y === 0 || x === gw - 1 || y === gh - 1 ||
+          !inside[i - 1] || !inside[i + 1] || !inside[i - gw] || !inside[i + gw];
+        d[i] = ((edge ? 70 : 14) << 24) | (255 << 16) | (200 << 8) | 180;
+      }
+    gctx.putImageData(img, 0, 0);
+  }
+
+  function resize() {
+    W = Math.max(50, window.innerWidth); H = Math.max(50, window.innerHeight);
+    scale = Math.min(W / SPAN_Y, H / SPAN_X);
+    main.width = W; main.height = H;
+    overlay.width = W; overlay.height = H;
+    guide.width = Math.ceil(W / 2); guide.height = Math.ceil(H / 2);
+    image = mctx.createImageData(W, H);
+    pix32 = new Uint32Array(image.data.buffer);
+    flashes.length = 0;
+    drawGuide();
+    for (const L of layers) { L.acc = new Float32Array(W * H); rerender(L); }
+  }
+
+  // ---- pointer input ----
+  let down = false, mx = -100, my = -100, hover = false, owed = 0;
+
+  function sampleAtCursor() {
+    const r = S.brush * Math.sqrt(Math.random()), a = Math.random() * 2 * Math.PI;
+    addSample(toRe(my + r * Math.sin(a)), toIm(mx + r * Math.cos(a)));
+  }
+  overlay.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    try { overlay.setPointerCapture(e.pointerId); } catch (_) {}
+    down = true; hover = true; mx = e.clientX; my = e.clientY; owed = 0;
+    sampleAtCursor();
+  });
+  overlay.addEventListener('pointermove', e => { mx = e.clientX; my = e.clientY; hover = true; });
+  const up = () => { down = false; };
+  overlay.addEventListener('pointerup', up);
+  overlay.addEventListener('pointercancel', up);
+  overlay.addEventListener('pointerleave', () => { if (!down) hover = false; });
+
+  // ---- frame loop ----
+  let last = performance.now(), statsText = '';
+  function frame(now) {
+    const dt = Math.min(0.5, (now - last) / 1000); last = now;
+    if (down) {
+      owed += dt * S.rate;
+      let k = Math.min(owed | 0, 60);
+      owed -= owed | 0;
+      while (k-- > 0) sampleAtCursor();
+    }
+    for (const L of layers) if (L.stale) rerender(L);
+    if (dirty) { drawMain(); dirty = false; }
+
+    octx.clearRect(0, 0, W, H);
+    for (let i = flashes.length - 1; i >= 0; i--) {
+      const f = flashes[i], age = (now - f.t0) / FLASH_MS;
+      if (age >= 1) { flashes.splice(i, 1); continue; }
+      const a = 1 - age;
+      if (f.pts) {
+        octx.fillStyle = `rgba(${f.rgb}, ${(0.9 * a).toFixed(3)})`;
+        for (let j = 0; j < f.pts.length; j += 2) octx.fillRect(f.pts[j] - 1, f.pts[j + 1] - 1, 2, 2);
+        octx.strokeStyle = `rgba(${f.rgb}, ${a.toFixed(3)})`;
+      } else {
+        octx.strokeStyle = `rgba(${f.rgb}, ${(0.7 * a).toFixed(3)})`;   // nothing drawn
+      }
+      octx.lineWidth = 1;
+      octx.beginPath(); octx.arc(f.x, f.y, 2 + 5 * age, 0, 2 * Math.PI); octx.stroke();
+    }
+    if (hover && S.brush > 0) {
+      octx.strokeStyle = 'rgba(255,255,255,0.25)'; octx.lineWidth = 1;
+      octx.beginPath(); octx.arc(mx, my, S.brush, 0, 2 * Math.PI); octx.stroke();
+    }
+
+    const fmt = n => n.toLocaleString('en-US');
+    const t = `${active.name}: ${fmt(active.n)} samples · ${fmt(active.drawn)} drawn · ${fmt(active.points)} points`;
+    if (t !== statsText) { statsText = t; $('stats').textContent = t; }
+    requestAnimationFrame(frame);
+  }
+
+  // ---- global controls ----
+  function bind(id, outId, apply, show) {
+    const el = $(id), out = $(outId);
+    const run = () => { const v = +el.value; out.textContent = show(v); apply(v); };
+    el.addEventListener('input', run); run();
+  }
+  bind('rate', 'rateOut', v => { S.rate = v; }, v => v);
+  bind('brush', 'brushOut', v => { S.brush = v; }, v => v + ' px');
+  $('guideOn').addEventListener('change', e => { guide.style.display = e.target.checked ? '' : 'none'; });
+  $('mirror').addEventListener('change', e => { S.mirror = e.target.checked; for (const L of layers) L.stale = true; });
+  $('allLayers').addEventListener('change', e => { S.all = e.target.checked; });
+  $('panelTitle').addEventListener('click', () => {
+    const c = $('panel').classList.toggle('collapsed'); $('chev').textContent = c ? '+' : '–';
+  });
+  $('save').addEventListener('click', () => {
+    main.toBlob(blob => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = 'buddhabrot.png';
+      a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    });
+  });
+
+  // ---- layer tabs and per-layer controls ----
+  const tabButtons = layers.map(L => {
+    const b = document.createElement('button');
+    b.innerHTML = '<i class="sw"></i>' + L.name;
+    b.style.setProperty('--c', L.color);
+    b.addEventListener('click', () => selectLayer(L));
+    $('tabs').appendChild(b);
+    return b;
+  });
+  const showDot = () => { $('dotOut').textContent = active.dot.toFixed(1); };
+  const showExp = () => { $('expOut').textContent = Math.pow(10, active.expLog).toFixed(3); };
+  function selectLayer(L) {
+    active = L;
+    tabButtons.forEach((b, i) => b.classList.toggle('active', layers[i] === L));
+    $('color').value = L.color;
+    $('minIter').value = L.min; $('maxIter').value = L.max;
+    $('dot').value = L.dot; $('exp').value = L.expLog;
+    $('visible').checked = L.visible;
+    showDot(); showExp();
+  }
+  $('color').addEventListener('input', e => {
+    active.color = e.target.value; active.rgb = hexToRgb(active.color);
+    tabButtons[layers.indexOf(active)].style.setProperty('--c', active.color);
+    dirty = true;
+  });
+  const clampInt = (v, lo, hi) => Math.min(hi, Math.max(lo, Math.round(+v) || 0));
+  $('minIter').addEventListener('change', e => {
+    active.min = clampInt(e.target.value, 0, ITER_CAP); e.target.value = active.min; active.stale = true;
+  });
+  $('maxIter').addEventListener('change', e => {
+    active.max = clampInt(e.target.value, 1, ITER_CAP); e.target.value = active.max; active.stale = true;
+  });
+  $('dot').addEventListener('input', e => { active.dot = +e.target.value; buildKernel(active); active.stale = true; showDot(); });
+  $('exp').addEventListener('input', e => { active.expLog = +e.target.value; dirty = true; showExp(); });
+  $('visible').addEventListener('change', e => { active.visible = e.target.checked; dirty = true; });
+
+  let armTimer = 0;
+  function disarm() { clearTimeout(armTimer); $('clear').classList.remove('armed'); $('clear').textContent = 'Clear all layers'; }
+  $('clear').addEventListener('click', e => {
+    const b = e.currentTarget;
+    if (!b.classList.contains('armed')) {
+      b.classList.add('armed'); b.textContent = 'Really clear everything?';
+      armTimer = setTimeout(disarm, 2500);
+      return;
+    }
+    disarm();
+    flashes.length = 0;
+    for (const L of layers) { L.n = 0; rerender(L); }
+  });
+
+  let resizeTimer = 0;
+  window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(resize, 150); });
+
+  // A browser may restore checkbox states on reload, so read them rather than assume the defaults.
+  S.mirror = $('mirror').checked; S.all = $('allLayers').checked;
+  guide.style.display = $('guideOn').checked ? '' : 'none';
+  selectLayer(layers[0]);
+  resize();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
